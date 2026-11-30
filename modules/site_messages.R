@@ -5,7 +5,8 @@
 # The message is a small JSON file in the bucket (SITE_MESSAGE_KEY, default
 # site_messages/message.json), written by set_site_message() in
 # tools/site_message.R and removed by clear_site_message(). Each service
-# reads it once a minute (one read per service, not per user):
+# reads it once a minute while it has users (one read per service, not per
+# user; no reads while nobody is on it, so Railway can put it to sleep):
 # - no file, an empty message, or outside its start/end times -> nothing is
 #   shown at all
 # - otherwise current users get a pop-up within a minute, and new visitors
@@ -81,6 +82,7 @@ refresh_site_message <- function() {
 site_message_status <- function() {
   inb <- site_msg_state$in_bucket
   list(
+    checking    = if (isTRUE(site_msg_state$polling)) "yes (users on this service)" else "paused (no users)",
     showing     = if (is.null(site_msg_state$message)) "nothing" else site_msg_state$message$id,
     in_bucket   = if (is.null(inb)) "no message file"
                   else sprintf("message %s, start %s, end %s", inb$id,
@@ -94,14 +96,49 @@ site_message_status <- function() {
   )
 }
 
-start_site_message_poller <- function() {
-  tick <- function() {
-    refresh_site_message()
-    later::later(tick, site_message_poll)
+# Old version: checked the bucket every minute from startup, forever. That
+# outbound traffic kept Railway's Serverless from ever putting the service to
+# sleep (it sleeps only after 5+ minutes with no outbound traffic).
+# start_site_message_poller <- function() {
+#   tick <- function() {
+#     refresh_site_message()
+#     later::later(tick, site_message_poll)
+#   }
+#   tick()
+#   invisible(NULL)
+# }
+
+# Now the bucket is only checked while someone is on this service: the first
+# visitor starts the checks (with an immediate one, so they see a current
+# message), and they stop once the last visitor has left, letting the service
+# sleep. Still called from app.R at startup, where it does nothing.
+site_msg_state$sessions <- 0L
+site_msg_state$polling  <- FALSE
+
+site_message_poll_loop <- function() {
+  if (site_msg_state$sessions <= 0) {
+    site_msg_state$polling <- FALSE
+    message("Site message: no users on this service, checks paused")
+    return(invisible(NULL))
   }
-  tick()
+  refresh_site_message()
+  later::later(site_message_poll_loop, site_message_poll)
   invisible(NULL)
 }
+
+site_message_session_started <- function(session) {
+  site_msg_state$sessions <- site_msg_state$sessions + 1L
+  session$onSessionEnded(function() {
+    site_msg_state$sessions <- max(0L, site_msg_state$sessions - 1L)
+  })
+  if (!site_msg_state$polling) {
+    site_msg_state$polling <- TRUE
+    site_message_poll_loop()
+  }
+  invisible(NULL)
+}
+
+start_site_message_poller <- function() invisible(NULL)
 
 show_site_message <- function(session, msg) {
   type  <- if (identical(msg$type, "warning")) "warning" else "info"
@@ -119,6 +156,8 @@ show_site_message <- function(session, msg) {
 # Per session: show the active message once (now, if there is one, and
 # whenever a new one appears)
 siteMessageServer <- function(session) {
+  # Counts this visitor and starts the bucket checks if they aren't running
+  site_message_session_started(session)
   seen <- character(0)
   check <- function() {
     msg <- site_msg_state$message
