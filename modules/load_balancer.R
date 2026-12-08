@@ -250,6 +250,46 @@ lb_service_name <- function() {
   if (nzchar(nm)) nm else "this service"
 }
 
+# Memory use on this service, in MB (Linux only, i.e. on Railway or in Docker):
+# - container_mb: everything in the container, as the system counts it (this
+#   is the closest to Railway's memory graph; it includes file cache, so it
+#   can sit above the two numbers below)
+# - app_mb: the main app process, which serves every user on this service
+# - training_mb / training_processes: every other process, which is mostly
+#   the background training slots and their parallel workers (they stay
+#   running between jobs, so this isn't zero when nothing is training)
+lb_memory_status <- function() {
+  if (!dir.exists("/proc")) return("not available (only on Linux)")
+  read_num <- function(path) {
+    x <- tryCatch(readLines(path, n = 1, warn = FALSE), error = function(e) "")
+    suppressWarnings(as.numeric(x))
+  }
+  rss_mb <- function(pid) {
+    s <- tryCatch(readLines(file.path("/proc", pid, "status"), warn = FALSE),
+                  error = function(e) character(0))
+    line <- grep("^VmRSS:", s, value = TRUE)
+    if (length(line) == 0) return(NA_real_)
+    as.numeric(gsub("[^0-9]", "", line[1])) / 1024
+  }
+  pids <- list.files("/proc", pattern = "^[0-9]+$")
+  rss  <- vapply(pids, rss_mb, numeric(1))
+  rss  <- rss[!is.na(rss)]
+  me   <- names(rss) == as.character(Sys.getpid())
+  # cgroup v2 first, then v1
+  container <- read_num("/sys/fs/cgroup/memory.current")
+  if (length(container) == 0 || is.na(container)) {
+    container <- read_num("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+  }
+  limit <- read_num("/sys/fs/cgroup/memory.max")   # "max" (no limit) reads as NA
+  list(
+    container_mb       = if (length(container) && !is.na(container)) round(container / 1024^2) else "unknown",
+    app_mb             = round(sum(rss[me])),
+    training_mb        = round(sum(rss[!me])),
+    training_processes = sum(!me),
+    limit_mb           = if (length(limit) && !is.na(limit)) round(limit / 1024^2) else "no limit set"
+  )
+}
+
 lb_status_self <- function() {
   list(
     service          = lb_service_name(),
@@ -261,6 +301,7 @@ lb_status_self <- function() {
                        else if (nzchar(lb_next_url)) paste("next service:", lb_next_url)
                        else "none (last service)",
     url              = if (nzchar(lb_self_url())) lb_self_url() else "unknown",
+    memory           = lb_memory_status(),
     # What this service sees of the message to users (site_messages.R)
     site_message     = if (exists("site_message_status")) site_message_status() else "not loaded"
   )
