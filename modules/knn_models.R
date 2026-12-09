@@ -335,7 +335,9 @@ knn_train_and_predict <- function(train_data, user_matrix, user_spectra, model_t
 # (see background_tasks.R), it trains here in the main process instead.
 start_knn_training <- function(args) {
   if (isTRUE(background_training_available)) {
-    mirai::mirai(do.call(f, args), f = knn_train_and_predict, args = args)
+    # mirai::mirai(do.call(f, args), f = knn_train_and_predict, args = args)
+    # Cancellable, so the job stops if the user leaves (background_tasks.R)
+    start_training_job(knn_train_and_predict, args)
   } else {
     promises::promise_resolve(do.call(knn_train_and_predict, args))
   }

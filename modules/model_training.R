@@ -735,7 +735,9 @@ byo_train_model <- function(data, train_type, do_pca, var_thresh, train_percent,
 # (see background_tasks.R), it trains here in the main process instead.
 start_byo_training <- function(args) {
   if (isTRUE(background_training_available)) {
-    mirai::mirai(do.call(f, args), f = byo_train_model, args = args)
+    # mirai::mirai(do.call(f, args), f = byo_train_model, args = args)
+    # Cancellable, so the job stops if the user leaves (background_tasks.R)
+    start_training_job(byo_train_model, args)
   } else {
     promises::promise_resolve(do.call(byo_train_model, args))
   }

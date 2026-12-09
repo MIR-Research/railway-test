@@ -51,6 +51,35 @@ start_background_trainer <- function() {
 }
 
 
+# Starts f(args) in a training slot through run_cancellable_job()
+# (parallel_training.R), so the job can be cancelled with
+# cancel_training_job(). Returns the mirai (which works as a promise).
+start_training_job <- function(f, args) {
+  pidfile <- tempfile("training_job_", fileext = ".pid")
+  job <- mirai::mirai(run_cancellable_job(f, args, pidfile),
+                      f = f, args = args, pidfile = pidfile)
+  attr(job, "pidfile") <- pidfile
+  job
+}
+
+# Cancels a training job started with start_training_job():
+# - still waiting for a free slot: it's dropped from the queue
+# - running: its slot is interrupted, which stops it and frees the slot
+# - already finished: nothing happens
+# (mirai's stop_mirai() alone only does the first; a running job would carry
+# on to the end.)
+cancel_training_job <- function(job) {
+  if (!mirai::unresolved(job)) return(invisible(FALSE))
+  pidfile <- attr(job, "pidfile")
+  if (!is.null(pidfile) && file.exists(pidfile)) {
+    pid <- suppressWarnings(as.integer(readLines(pidfile, n = 1, warn = FALSE)))
+    if (length(pid) == 1 && !is.na(pid)) tools::pskill(pid, tools::SIGINT)
+  }
+  mirai::stop_mirai(job)
+  message("Training job cancelled: its user left before it finished")
+  invisible(TRUE)
+}
+
 # Wraps a training start function (start_knn_training / start_byo_training)
 # for ExtendedTask$new(). If the user's session has ended by the time the
 # background job finishes (tab closed, page reloaded, connection lost), the
@@ -58,13 +87,21 @@ start_background_trainer <- function() {
 # updated. Without this, Shiny logs "Unhandled promise error: Can't access
 # reactive `ExtendedTask$private$status`; its module session has been
 # destroyed" (harmless, but noise in the logs).
+#
+# The job is also cancelled when the session ends (see cancel_training_job()),
+# so a job nobody will see doesn't keep a training slot and its memory busy.
 drop_result_if_session_ended <- function(start_fn, session) {
   force(start_fn)
   force(session)
   never <- function() promises::promise(function(resolve, reject) NULL)
   function(args) {
+    job <- start_fn(args)
+    if (inherits(job, "mirai")) {
+      session$onSessionEnded(function() cancel_training_job(job))
+    }
     promises::then(
-      promises::as.promise(start_fn(args)),
+      # promises::as.promise(start_fn(args)),
+      promises::as.promise(job),
       onFulfilled = function(value) {
         if (session$isClosed()) {
           message("Background training finished after its user left; result dropped")
