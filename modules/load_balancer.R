@@ -365,6 +365,8 @@ load_balancer_ui <- function(page) {
   function(req) {
     query <- parseQueryString(req$QUERY_STRING %||% "")
     if (!is.null(query$status)) return(lb_status_response(req))
+    # Download links for the downloadable app (modules/data_links.R)
+    if (!is.null(query$data) && exists("data_link_response")) return(data_link_response(query))
     page
   }
 }
